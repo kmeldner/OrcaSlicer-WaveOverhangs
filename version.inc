@@ -3,7 +3,9 @@
 
 set(SLIC3R_APP_NAME "OrcaSlicer")
 # Settings dir key stays distinct so users don't share config with stock OrcaSlicer.
-set(SLIC3R_APP_KEY "OrcaSlicerWaveOverhangs")
+# The Dwell Guard build uses its own key, so it runs side-by-side with a stock WaveOverhangs
+# install without sharing its data dir or instance lock.
+set(SLIC3R_APP_KEY "OrcaSlicerWaveOverhangsThermalDwell")
 # gettext catalog domain. Stays "OrcaSlicer" because the .po/.mo files
 # are named OrcaSlicer_<lang>.po / OrcaSlicer.mo (inherited from upstream).
 set(SLIC3R_GETTEXT_DOMAIN "OrcaSlicer")
