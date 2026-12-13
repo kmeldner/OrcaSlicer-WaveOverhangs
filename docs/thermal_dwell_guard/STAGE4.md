@@ -1,7 +1,7 @@
 # Thermal Dwell Guard — Stage 4 Specification: Calibration Model
 
-**Status:** Part A (model) implemented; Part B (wizard) designed, placeholder dialog describes the
-manual procedure
+**Status:** Part A (model) implemented; Part B (calibration test print + result entry)
+implemented, not yet printed on a machine
 **Placement:** `docs/thermal_dwell_guard/STAGE4.md`
 **Relationship to SPEC.md:** refines SPEC §5 "Threshold vs flow" and §8 "Stage 4". Stages 1–3
 carry forward unchanged; this stage only changes *when* the limit is reached.
@@ -78,35 +78,77 @@ with the same interpolation. Check 1a becomes: forced → `frac ∈ [1, 1 + tol]
 `frac ≥ 1 − lookahead / T_static`, `early ≤ lookahead`. The `acc`-vs-`max_time` test is kept
 only when `table=none`. Everything else is unchanged.
 
-## 6. Calibration print (Part B — the wizard)
+## 6. Calibration print (Part B — the time ruler)
 
 **What is measured.** For one filament and one flow `q`, how long continuous extrusion at `q`
-can run before heat creep shows (under-extrusion, grinding, or a jam). That time is `T(q)`.
+can run before heat creep shows as a defect (a thin, broken or missing line). That time is
+`T(q)`. The operator watches the print and stops it at the first defect, so the test does not
+have to run on to a jam. It cannot rule a jam out: a test that locates a limit has to approach it.
 
-**Test object.** A single-wall hollow cylinder (vase-like, one perimeter per layer, no infill,
-no top/bottom), diameter 25 mm, 100 mm tall, with a small notch every 10 layers as a height
-ruler. Printed with the guard **off** and `wave_overhangs` off, at a constant flow set through
-the process preset: `q = outer_wall_speed × line_width × layer_height`. With 0.42 mm lines and
-0.2 mm layers, `q = 0.5 / 1.0 / 2.0 mm³/s` means wall speeds of `6 / 12 / 24 mm/s`. Cooling
-fan and temperatures as the filament's normal profile.
+**Test print.** `Calibration > Thermal dwell guard > Test print` builds the whole plate as
+generated G-code (`CalibMode::Calib_Thermal_Dwell`, emitted in `GCode.cpp` the way the PA line
+test is; the flat placeholder object on the plate is not printed). In printing order:
 
-**Procedure.** Print one cylinder per flow (three flows spanning the slow band is enough: the
-lowest flow the user's wave overhangs produce, `flow_threshold`, and one in between). Watch,
-or let it fail unattended and read the ruler: the notch count where extrusion thinned or
-stopped, times seconds-per-layer (the slicer prints that on the plate name), is `T(q)`. Take
-80 % of the observed time as the safe value. A cylinder that completes gives a **lower bound**
-(`T ≥ print time`); use it as is and note that the flow is safe for at least that long.
+1. **Scale** (plain layout only) — tick marks and the elapsed seconds, printed in a column on
+   the left.
+2. **Reference witness** — one line whose flow steps up through the probe flows (default
+   2 / 4 / 8 / 12 mm³/s, capped to the filament's maximum volumetric speed). It also leaves the
+   melt zone freshly exchanged.
+3. **Ruler** — one continuous extrusion at the constant flow `q`: long straight lines along X
+   joined by short steps along Y, starting at the front (door) edge and advancing towards the
+   back (flush) edge. The nozzle speed is constant, so path length is time. Two layouts:
+   - **Time marks** (`time mark every` > 0, default 10 s): at every mark the line itself
+     writes the elapsed seconds, as single-stroke digits standing on the line, without a
+     retraction or a stop. Each digit is one walk over the seven-segment corners from its
+     bottom-left to its bottom-right corner, so the ruled line is every digit's bottom bar;
+     segments walked twice print bolder. A number starts exactly at its time. Passes span a
+     fixed X length (`time per line` of straight travel, capped to the bed) and are spaced for
+     the 3 mm digits (about 4 mm), so a line with digits takes longer than `time per line` and
+     **the numbers, not the line count, are the scale**. A mark that would not fit before the
+     end of a pass, or that falls due while a number is still being written, is left out.
+   - **Plain** (`time mark every` = 0): every **time unit** takes exactly `time per line`
+     seconds (default 20 s), the Y step included, so counting units gives the time. When one
+     unit is longer than the bed, it becomes a narrow block of the fewest passes that fit, at
+     solid line spacing. Units are `gap between lines` apart (default 0.2 mm, near solid). This
+     layout holds roughly ten times more time on a bed than the marked one.
+4. **Probe witness** — the same stepped-flow line straight after the ruler, with no retraction
+   from the ruler start to its end. Compare it with the reference.
 
-**Wizard.** The Calibration-menu entry opens a dialog that (1) asks for the three flows and the
-layer height / line width, (2) generates the three cylinders onto the plate with per-object
-wall speed set for each flow, the guard and wave overhangs disabled, and the plate named with
-seconds-per-layer, (3) after printing, lets the user type the observed times and writes
-`thermal_dwell_calibration_table` into the current process preset. Follows the shape of the
-existing flow-rate / pressure-advance calibration dialogs (`calib_dlg.cpp`, `CalibUtils`).
+Line speed is `q / (line cross-section × flow ratio)`; the ruler uses the process line width at
+the first layer height, on the bed. The print runs at the normal (other layers) nozzle
+temperature and the filament's maximum fan speed unless a fan value is given. The dialog
+switches the guard off for the test project, because the test measures the unprotected hotend.
 
-**Status.** Part B is **not yet implemented**: the menu entry shows this procedure as text so the
-calibration can be done by hand today (the model, table key, checker and tests are live). The
-wizard's generator + results dialog is the remaining Stage-4 work.
+**Markers** (keep stable):
+
+```
+;THERMAL_DWELL_CALIB_CONFIG flow=<f> line_time=<f> max_time=<f> units=<n> passes=<n> line_length=<f> pitch=<f> speed=<f> mark_interval=<f> marks=<n> probe=<q/q/...> fan=<n>
+;THERMAL_DWELL_CALIB_PHASE name=<scale|reference|ruler|probe|end> [t=<f>]
+;THERMAL_DWELL_CALIB_LINE n=<1..units> t=<seconds at the start of the line>
+;THERMAL_DWELL_CALIB_MARK t=<seconds written by the line, starting here>
+```
+
+**Procedure.** Start with the highest slow flow (`flow_threshold`) and work down to the lowest
+flow the prints produce. For each flow: print, stop at the first defect, read the last number
+the line wrote before it (plain layout: the clean lines times the time per line, or the seconds
+beside them). A print that reaches the end clean, with a probe witness matching the reference,
+gives a **lower bound** (`T ≥ maximum time`).
+
+**Result entry.** `Calibration > Thermal dwell guard > Enter result` takes the flow, the clean
+time in seconds and whether a defect was seen, and merges `flow:seconds` into
+`thermal_dwell_calibration_table` of the current process preset: 80 % of the clean time after
+a defect, the full time for a clean run. A clean run at a time long enough for the user's
+prints marks the flow as sustainable; `thermal_dwell_flow_threshold` may then be set just
+below it (left to the user).
+
+**Code.** `src/libslic3r/GCode/ThermalDwellCalib.{hpp,cpp}`: `plan_calibration()` is pure
+(parameters in, move list out) and unit-tested in `tests/libslic3r/test_thermal_dwell_calib.cpp`
+(`[ThermalDwellCalib]`); `emit_calibration_gcode()` and `make_calib_params()` are the
+GCodeWriter / config adapters. Dialogs: `Thermal_Dwell_Test_Dlg`, `Thermal_Dwell_Result_Dlg`
+in `calib_dlg.cpp`; `Plater::calib_thermal_dwell()`.
+
+**Superseded.** The earlier design (a single-wall cylinder printed until extrusion fails) was
+dropped: it ran to a jam by construction, and its height was a poor time scale.
 
 ## 7. Acceptance checklist
 
@@ -141,4 +183,4 @@ next refinement; it is not in Stage 4.
 ## 8. Out of scope for Stage 4
 
 Per-filament placement of the thermal keys; proportional decay of `acc`/`frac` by exchanged
-volume (STAGE1 §9); multi-material; the wizard's generator and results dialog (Part B, see §6).
+volume (STAGE1 §9); multi-material; a live print of the calibration test (§6) on the X1C.

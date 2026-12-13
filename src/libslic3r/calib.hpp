@@ -34,7 +34,8 @@ enum class CalibMode : int {
     Calib_Retraction_tower,
     Calib_Input_shaping_freq,
     Calib_Input_shaping_damp,
-    Calib_Cornering
+    Calib_Cornering,
+    Calib_Thermal_Dwell // thermal dwell guard time-ruler test (GCode/ThermalDwellCalib.hpp)
 };
 
 enum class CalibState { Start = 0, Preset, Calibration, CoarseSave, FineCalibration, Save, Finish };
@@ -58,6 +59,11 @@ struct Calib_Params
     // Scale the calibration model to the nozzle diameter and set the layer height accordingly (temp tower / VFA).
     // When false the 0.4 mm / 0.2 mm reference model is printed as-is.
     bool nozzle_based_resize = true;
+    // Calib_Thermal_Dwell: start = flow [mm^3/s], step = seconds per line, end = maximum seconds.
+    std::vector<double> thermal_dwell_probe_flows; // witness line steps [mm^3/s]; empty = default
+    double thermal_dwell_line_gap{0.2};            // clear gap between time units [mm]
+    double thermal_dwell_mark_interval{10.0};      // in-line time mark every N seconds; 0 = none
+    int    thermal_dwell_fan_percent{-1};          // part cooling fan; < 0 = the filament's max fan speed
 
     CalibMode mode;
 };

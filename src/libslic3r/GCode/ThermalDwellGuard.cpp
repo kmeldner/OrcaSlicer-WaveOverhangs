@@ -77,15 +77,20 @@ ThermalDwellFlushParams ThermalDwellGuard::resolve_flush_params(const Print &pri
     // per-extruder retraction and filament values are taken for tool 0.
     // TODO(Stage 4+): index by the anchor's active tool once multi-material is in scope.
     const PrintConfig &pc = print.config();
-    auto at = [](const ConfigOptionFloats &opt, double dflt) -> float {
-        return opt.empty() ? float(dflt) : float(opt.get_at(0));
+    // Generic over the option type: OrcaSlicer main made some of these (travel_speed) per-extruder
+    // nullable vectors. A nil entry (NaN) falls back to the default.
+    auto at = [](const auto &opt, double dflt) -> float {
+        if (opt.empty())
+            return float(dflt);
+        const double v = opt.get_at(0);
+        return std::isnan(v) ? float(dflt) : float(v);
     };
     fp.retract_length  = at(pc.retraction_length,  0.8);
     fp.retract_speed   = at(pc.retraction_speed,   30.0);
     fp.deretract_speed = at(pc.deretraction_speed, 30.0);
     if (fp.deretract_speed <= 0.0f) // 0 means "same as retraction speed" in this config
         fp.deretract_speed = fp.retract_speed;
-    fp.travel_speed    = float(pc.travel_speed.value);
+    fp.travel_speed    = at(pc.travel_speed, 120.0);
     const float dia    = at(pc.filament_diameter, 1.75);
     fp.filament_area   = float(M_PI) * (dia * 0.5f) * (dia * 0.5f);
     return fp;

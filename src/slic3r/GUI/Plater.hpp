@@ -493,6 +493,11 @@ public:
     void calib_max_vol_speed(const Calib_Params& params, Ops::Prompts prompts = Ops::Prompts::Ask);
     void calib_retraction(const Calib_Params& params, Ops::Prompts prompts = Ops::Prompts::Ask);
     void calib_VFA(const Calib_Params& params, Ops::Prompts prompts = Ops::Prompts::Ask);
+    // Thermal dwell guard time-ruler test (docs/thermal_dwell_guard/STAGE4.md §6).
+    void calib_thermal_dwell(const Calib_Params& params);
+    // Merge (flow -> safe seconds) into thermal_dwell_calibration_table of the edited process
+    // preset and return the new table string.
+    std::string calib_thermal_dwell_record(double flow, double safe_seconds);
     void calib_input_shaping_freq(const Calib_Params& params, Ops::Prompts prompts = Ops::Prompts::Ask);
     void calib_input_shaping_damp(const Calib_Params& params, Ops::Prompts prompts = Ops::Prompts::Ask);
     void Calib_Cornering(const Calib_Params& params, Ops::Prompts prompts = Ops::Prompts::Ask);
