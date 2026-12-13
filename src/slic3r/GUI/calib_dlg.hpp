@@ -254,5 +254,42 @@ protected:
     Plater* m_plater;
     std::unique_ptr<CalibFilamentSelector> m_filament;
 };
+// Thermal dwell guard: the time-ruler calibration test (docs/thermal_dwell_guard/STAGE4.md §6).
+class Thermal_Dwell_Test_Dlg : public DPIDialog
+{
+public:
+    Thermal_Dwell_Test_Dlg(wxWindow* parent, wxWindowID id, Plater* plater);
+    ~Thermal_Dwell_Test_Dlg() {}
+    void on_dpi_changed(const wxRect& suggested_rect) override;
+
+protected:
+    virtual void on_start(wxCommandEvent& event);
+    Calib_Params m_params;
+
+    TextInput* m_tiFlow;
+    TextInput* m_tiLineTime;
+    TextInput* m_tiMaxTime;
+    TextInput* m_tiGap;
+    TextInput* m_tiMark;
+    TextInput* m_tiProbeFlows;
+    TextInput* m_tiFan;
+    Plater* m_plater;
+};
+
+// Thermal dwell guard: record what the test print showed into the calibration table.
+class Thermal_Dwell_Result_Dlg : public DPIDialog
+{
+public:
+    Thermal_Dwell_Result_Dlg(wxWindow* parent, wxWindowID id);
+    ~Thermal_Dwell_Result_Dlg() {}
+    void on_dpi_changed(const wxRect& suggested_rect) override;
+
+protected:
+    virtual void on_save(wxCommandEvent& event);
+
+    TextInput* m_tiFlow;
+    TextInput* m_tiCleanLines; // clean seconds
+    ::CheckBox* m_cbDefect;
+};
 }} // namespace Slic3r::GUI
 #endif

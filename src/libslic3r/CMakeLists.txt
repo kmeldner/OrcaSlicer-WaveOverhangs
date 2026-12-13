@@ -308,6 +308,8 @@ set(lisbslic3r_sources
     GCode/WipePathHelpers.hpp
     GCode/ThermalDwellAccumulator.cpp
     GCode/ThermalDwellAccumulator.hpp
+    GCode/ThermalDwellCalib.cpp
+    GCode/ThermalDwellCalib.hpp
     GCode/ThermalDwellGuard.cpp
     GCode/ThermalDwellGuard.hpp
     GCode/ThermalDwellScheduler.cpp

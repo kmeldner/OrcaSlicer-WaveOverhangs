@@ -178,6 +178,7 @@
 //#include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
+#include "libslic3r/GCode/ThermalDwellCalib.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/SLA/SupportPoint.hpp"
 #include "libslic3r/SLA/ReprojectPointsOnMesh.hpp"
@@ -18686,6 +18687,61 @@ void Plater::calib_VFA(const Calib_Params& params, Ops::Prompts prompts)
     Calib_Params calib_params = params;
     calib_params.vfa_layer_height = params.nozzle_based_resize ? layer_height : 0.0;
     p->background_process.fff_print()->set_calib_params(calib_params);
+}
+
+void Plater::calib_thermal_dwell(const Calib_Params& params)
+{
+    if (params.mode != CalibMode::Calib_Thermal_Dwell)
+        return;
+
+    const auto calib_name = wxString::Format(L"Thermal dwell guard test");
+    if (new_project(Ops::Prompts::Ask, /*silent=*/false, calib_name) == wxID_CANCEL)
+        return;
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+
+    // The test measures the unprotected hotend: the guard must not inject flushes into it.
+    auto print_config = &wxGetApp().preset_bundle->prints.get_edited_preset().config;
+    print_config->set_key_value("thermal_dwell_guard_enable", new ConfigOptionBool(false));
+    print_config->set_key_value("skirt_loops", new ConfigOptionInt(0));
+    print_config->set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btNoBrim));
+    wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
+    wxGetApp().get_tab(Preset::TYPE_PRINT)->reload_config();
+
+    // The G-code is generated at export time (GCode.cpp, Calib_Thermal_Dwell). The slicer still
+    // needs an object on the plate: a flat placeholder the size of the test, which is not printed.
+    const DynamicPrintConfig full_config = wxGetApp().preset_bundle->full_config();
+    const ThermalDwell::CalibPlan plan = ThermalDwell::plan_calibration(ThermalDwell::make_calib_params(full_config, params));
+    if (!plan.error.empty()) {
+        MessageDialog msg_dlg(nullptr, from_u8(plan.error), wxEmptyString, wxICON_WARNING | wxOK);
+        msg_dlg.ShowModal();
+        return;
+    }
+
+    sidebar().obj_list()->load_generic_subobject("Cube", ModelVolumeType::INVALID);
+    auto *cube = model().objects[0];
+    cube->name = "thermal_dwell_test_area";
+    const auto cube_bb = cube->raw_bounding_box();
+    cube->scale((plan.max_x - plan.min_x) / cube_bb.size().x(),
+                (plan.max_y - plan.min_y) / cube_bb.size().y(),
+                plan.witness_z / cube_bb.size().z());
+    const Vec3d plate_origin = get_partplate_list().get_plate(0)->get_origin();
+    cube->instances[0]->set_offset(plate_origin + Vec3d((plan.min_x + plan.max_x) / 2.0, (plan.min_y + plan.max_y) / 2.0, plan.witness_z / 2.0));
+    cube->ensure_on_bed();
+    sidebar().obj_list()->update_name_for_items();
+    changed_objects({ 0 });
+
+    p->background_process.fff_print()->set_calib_params(params);
+}
+
+std::string Plater::calib_thermal_dwell_record(double flow, double safe_seconds)
+{
+    auto& print_config = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+    const std::string old_table = print_config.has("thermal_dwell_calibration_table") ? print_config.opt_string("thermal_dwell_calibration_table") : std::string();
+    const std::string new_table = ThermalDwell::merge_calibration_entry(old_table, flow, safe_seconds);
+    print_config.set_key_value("thermal_dwell_calibration_table", new ConfigOptionString(new_table));
+    wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
+    wxGetApp().get_tab(Preset::TYPE_PRINT)->reload_config();
+    return new_table;
 }
 
 void Plater::calib_input_shaping_freq(const Calib_Params& params, Ops::Prompts prompts)

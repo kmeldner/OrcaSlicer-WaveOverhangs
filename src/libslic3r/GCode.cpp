@@ -42,6 +42,7 @@
 #include "Geometry/ConvexHull.hpp"
 #include "GCode/PrintExtents.hpp"
 #include "GCode/ThermalDwellGuard.hpp"
+#include "GCode/ThermalDwellCalib.hpp"
 #include "GCode/Thumbnails.hpp"
 #include "GCode/WipeTower.hpp"
 #include "GCode/WipeTower2.hpp"
@@ -3910,7 +3911,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
 
         BoundingBoxf bbox;
         auto pts = std::make_unique<ConfigOptionPoints>();
-        if (print.calib_mode() == CalibMode::Calib_PA_Pattern) {
+        if (print.calib_mode() == CalibMode::Calib_PA_Pattern || print.calib_mode() == CalibMode::Calib_Thermal_Dwell) {
             //PA_Pattern can have any size or arrangement - not dependent on 3mf model size
             bbox = bbox_bed;
             bbox.offset(-25.0);
@@ -4091,7 +4092,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         bool has_tpu_in_first_layer = std::any_of(first_layer_filaments.begin(), first_layer_filaments.end(), [&](unsigned int idx) { return m_config.filament_type.get_at(idx) == "TPU"; });
         this->placeholder_parser().set("has_tpu_in_first_layer", new ConfigOptionBool(has_tpu_in_first_layer));
 
-        if (print.calib_params().mode == CalibMode::Calib_PA_Line) {
+        if (print.calib_params().mode == CalibMode::Calib_PA_Line || print.calib_params().mode == CalibMode::Calib_Thermal_Dwell) {
             this->placeholder_parser().set("scan_first_layer", new ConfigOptionBool(false));
         }
     }
@@ -4669,6 +4670,32 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         gcode += pa_test.generate_test(params.start, params.step, std::llround(std::ceil((params.end - params.start) / params.step)) + 1);
         if (belt_world_coords)
             install_belt_kinematics(m_writer, print.config(), /*world_coordinates=*/false);
+
+        file.write(gcode);
+    } else if (print.calib_params().mode == CalibMode::Calib_Thermal_Dwell) {
+        // Thermal dwell guard calibration: the whole plate is the generated time-ruler test
+        // (docs/thermal_dwell_guard/STAGE4.md §6); the placeholder object is not printed.
+        const ThermalDwell::CalibParams td_params = ThermalDwell::make_calib_params(print.full_print_config(), print.calib_params());
+        const ThermalDwell::CalibPlan   td_plan   = ThermalDwell::plan_calibration(td_params);
+        if (!td_plan.error.empty())
+            throw Slic3r::RuntimeError("Thermal dwell guard calibration: " + td_plan.error);
+
+        std::string gcode;
+        gcode += ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Layer_Change) + "\n";
+        if (NOZZLE_CONFIG(outer_wall_acceleration) > 0)
+            gcode += m_writer.set_print_acceleration((unsigned int)floor(NOZZLE_CONFIG(outer_wall_acceleration) + 0.5));
+
+        ThermalDwell::CalibEmitOptions td_options;
+        td_options.z_offset           = m_config.z_offset.value;
+        // Print at the normal (other layers) nozzle temperature: that is the condition the guard protects.
+        td_options.nozzle_temperature = m_config.nozzle_temperature.get_at(initial_extruder_id);
+        td_options.height_tag         = GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Height);
+        td_options.width_tag          = GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Width);
+        // Give the pattern a real extrusion role: paths left as "Custom" are ignored by the
+        // preview's plate-bounds check (it then reports a path beyond the plate) and by the
+        // model print time.
+        gcode += ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Role) + ExtrusionEntity::role_to_string(erBottomSurface) + "\n";
+        gcode += ThermalDwell::emit_calibration_gcode(td_plan, m_writer, td_options);
 
         file.write(gcode);
     } else {
@@ -11786,7 +11813,7 @@ std::string GCode::set_object_info(Print *print) {
         return "";
     std::ostringstream gcode;
     // Orca: check if we are in pa calib mode
-    if (print->calib_mode() == CalibMode::Calib_PA_Pattern) {
+    if (print->calib_mode() == CalibMode::Calib_PA_Pattern || print->calib_mode() == CalibMode::Calib_Thermal_Dwell) {
         BoundingBoxf bbox_bed(print->config().printable_area.values);
         bbox_bed.offset(-25.0);
         Polygon polygon_bed;

@@ -233,8 +233,9 @@ Build and verify each stage before starting the next.
   stage.** *Verify:* STAGE3 §9.
 - **Stage 4 — Calibration model.** Part A (done): `thermal_dwell_calibration_table` with linear
   interpolation and dwell-fraction accumulation; `max_time` stays as the fallback. Part B
-  (pending): the guided calibration wizard — the Calibration-menu entry currently describes the
-  manual procedure. **See `docs/thermal_dwell_guard/STAGE4.md`.**
+  (done, not yet printed): the calibration test print — a constant-flow "time ruler" of straight
+  lines generated from the Calibration menu — and the result entry that writes the table.
+  **See `docs/thermal_dwell_guard/STAGE4.md`.**
 
 ## 9. Verification without printing
 

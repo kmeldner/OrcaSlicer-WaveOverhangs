@@ -45,6 +45,9 @@
 #include <wx/utils.h>
 #include <wx/event.h>
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/GCode/ThermalDwellCalib.hpp"
+#include "GUI.hpp" // into_u8 / from_u8
+#include <cmath>
 #include "libslic3r/Flow.hpp"
 #include "libslic3r/Utils.hpp"
 #include "Plater.hpp"
@@ -1821,5 +1824,230 @@ void FlowRateCalibrationDialog::on_start(wxCommandEvent& event) {
 void FlowRateCalibrationDialog::on_dpi_changed(const wxRect& suggested_rect) {
     this->Refresh();
 }
+
+// Thermal_Dwell_Test_Dlg
+//
+
+namespace {
+
+// One "label: [input] unit" row in a settings box.
+TextInput* add_td_row(wxWindow* parent, wxSizer* sizer, const wxString& label, int label_width, const wxString& value,
+                      const wxString& unit, const wxString& tooltip, bool is_list = false)
+{
+    auto row  = new wxBoxSizer(wxHORIZONTAL);
+    auto text = new wxStaticText(parent, wxID_ANY, label, wxDefaultPosition, wxSize(label_width, -1), wxALIGN_LEFT);
+    auto ti   = new TextInput(parent, value, unit, "", wxDefaultPosition, parent->FromDIP(wxSize(is_list ? 200 : 120, -1)));
+    wxTextValidator validator(wxFILTER_INCLUDE_CHAR_LIST);
+    validator.SetCharIncludes(is_list ? wxString("0123456789., ") : wxString("0123456789."));
+    ti->GetTextCtrl()->SetValidator(validator);
+    if (!tooltip.empty())
+        ti->SetToolTip(tooltip);
+    row->Add(text, 0, wxALL | wxALIGN_CENTER_VERTICAL, parent->FromDIP(2));
+    row->Add(ti, 0, wxALL | wxALIGN_CENTER_VERTICAL, parent->FromDIP(2));
+    sizer->Add(row, 0, wxLEFT, parent->FromDIP(3));
+    return ti;
+}
+
+// The first positive number in a text field (decimal point, whatever the system locale), or `def`.
+double td_number(TextInput* ti, double def = 0.0)
+{
+    const std::vector<double> values = ThermalDwell::parse_number_list(into_u8(ti->GetTextCtrl()->GetValue()));
+    return values.empty() ? def : values.front();
+}
+
+} // namespace
+
+Thermal_Dwell_Test_Dlg::Thermal_Dwell_Test_Dlg(wxWindow* parent, wxWindowID id, Plater* plater)
+    : DPIDialog(parent, id, _L("Thermal dwell guard test"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE)
+    , m_plater(plater)
+{
+    SetBackgroundColour(*wxWHITE);
+    SetForegroundColour(wxColour("#363636"));
+    SetFont(Label::Body_14);
+
+    wxBoxSizer* v_sizer = new wxBoxSizer(wxVERTICAL);
+    SetSizer(v_sizer);
+
+    auto note = new wxStaticText(this, wxID_ANY,
+        _L("Prints one continuous slow extrusion as straight lines along X, from the door edge towards the back. "
+           "With time marks, the line writes the elapsed seconds into itself; read the last number before the first defect. "
+           "Without them, every line takes the same time and the lines are counted. "
+           "Watch the print and stop it at the first defect (a thin, broken or missing line)."));
+    note->Wrap(FromDIP(420));
+    v_sizer->Add(note, 0, wxALL, FromDIP(10));
+
+    wxString flow_str  = _L("Flow: ");
+    wxString time_str  = _L("Time per line: ");
+    wxString max_str   = _L("Maximum time: ");
+    wxString gap_str   = _L("Gap between lines: ");
+    wxString mark_str  = _L("Time mark every: ");
+    wxString probe_str = _L("Probe flows: ");
+    wxString fan_str   = _L("Part cooling fan: ");
+    int text_max = GetTextMax(this, std::vector<wxString>{flow_str, time_str, max_str, gap_str, mark_str, probe_str, fan_str});
+
+    LabeledStaticBox* stb = new LabeledStaticBox(this, _L("Settings"));
+    wxStaticBoxSizer* settings_sizer = new wxStaticBoxSizer(stb, wxVERTICAL);
+    settings_sizer->AddSpacer(FromDIP(5));
+
+    m_tiFlow = add_td_row(this, settings_sizer, flow_str, text_max, "0.5", _L(u8"mm³/s"),
+        _L("The constant slow volumetric flow to test. Start with the highest slow flow and work down."));
+    m_tiLineTime = add_td_row(this, settings_sizer, time_str, text_max, "20", _L("s"),
+        _L("Seconds of extrusion per line. When one line would be longer than the bed, it becomes a narrow block of a few passes."));
+    m_tiMaxTime = add_td_row(this, settings_sizer, max_str, text_max, "600", _L("s"),
+        _L("Total slow-flow time printed if no defect appears. A print that reaches the end clean gives a lower bound."));
+    m_tiGap = add_td_row(this, settings_sizer, gap_str, text_max, "0.2", _L("mm"),
+        _L("Clear gap between lines. 0 prints a solid sheet; a larger gap makes single lines easier to count."));
+    m_tiMark = add_td_row(this, settings_sizer, mark_str, text_max, "10", _L("s"),
+        _L("The line draws the elapsed seconds into itself at this interval, without stopping. The lines are then spaced "
+           "for the digits, so less time fits on the bed. 0 switches the marks off: the lines are packed at the gap above "
+           "and a scale is printed at the side."));
+    m_tiProbeFlows = add_td_row(this, settings_sizer, probe_str, text_max, "2, 4, 8, 12", _L(u8"mm³/s"),
+        _L("Flow steps of the witness line printed before the test (reference) and straight after it (probe)."), true);
+    m_tiFan = add_td_row(this, settings_sizer, fan_str, text_max, "", "%",
+        _L("Leave empty to use the filament's maximum fan speed."));
+
+    settings_sizer->AddSpacer(FromDIP(5));
+    v_sizer->Add(settings_sizer, 0, wxRIGHT | wxLEFT | wxEXPAND, FromDIP(10));
+    v_sizer->AddSpacer(FromDIP(5));
+
+    auto dlg_btns = new DialogButtons(this, {"OK"});
+    v_sizer->Add(dlg_btns, 0, wxEXPAND);
+    dlg_btns->GetOK()->Bind(wxEVT_BUTTON, &Thermal_Dwell_Test_Dlg::on_start, this);
+
+    wxGetApp().UpdateDlgDarkUI(this);
+
+    Layout();
+    Fit();
+    v_sizer->SetSizeHints(this);
+}
+
+void Thermal_Dwell_Test_Dlg::on_start(wxCommandEvent& event)
+{
+    m_params.mode  = CalibMode::Calib_Thermal_Dwell;
+    m_params.start = td_number(m_tiFlow);
+    m_params.step  = td_number(m_tiLineTime);
+    m_params.end   = td_number(m_tiMaxTime);
+    // The gap and the mark interval may be 0, which parse_number_list drops: an empty result means 0.
+    m_params.thermal_dwell_line_gap    = td_number(m_tiGap, 0.0);
+    m_params.thermal_dwell_mark_interval = td_number(m_tiMark, 0.0);
+    m_params.thermal_dwell_probe_flows = ThermalDwell::parse_number_list(into_u8(m_tiProbeFlows->GetTextCtrl()->GetValue()));
+    const double fan = td_number(m_tiFan, -1.0);
+    m_params.thermal_dwell_fan_percent = fan < 0.0 ? -1 : std::min(100, int(std::lround(fan)));
+
+    // Lay the test out against the current printer / filament / process before touching the project.
+    const ThermalDwell::CalibPlan plan = ThermalDwell::plan_calibration(
+        ThermalDwell::make_calib_params(wxGetApp().preset_bundle->full_config(), m_params));
+    if (!plan.error.empty()) {
+        MessageDialog msg_dlg(nullptr, from_u8(plan.error), wxEmptyString, wxICON_WARNING | wxOK);
+        msg_dlg.ShowModal();
+        return;
+    }
+
+    m_plater->calib_thermal_dwell(m_params);
+    EndModal(wxID_OK);
+}
+
+void Thermal_Dwell_Test_Dlg::on_dpi_changed(const wxRect& suggested_rect)
+{
+    this->Refresh();
+    Fit();
+}
+
+// Thermal_Dwell_Result_Dlg
+//
+
+Thermal_Dwell_Result_Dlg::Thermal_Dwell_Result_Dlg(wxWindow* parent, wxWindowID id)
+    : DPIDialog(parent, id, _L("Thermal dwell guard result"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE)
+{
+    SetBackgroundColour(*wxWHITE);
+    SetForegroundColour(wxColour("#363636"));
+    SetFont(Label::Body_14);
+
+    wxBoxSizer* v_sizer = new wxBoxSizer(wxVERTICAL);
+    SetSizer(v_sizer);
+
+    auto note = new wxStaticText(this, wxID_ANY,
+        _L("Enter what the test print showed. The safe time for this flow is written into the calibration table "
+           "of the current process preset: 80% of the clean time when a defect was seen, the full time when the "
+           "whole test stayed clean."));
+    note->Wrap(FromDIP(420));
+    v_sizer->Add(note, 0, wxALL, FromDIP(10));
+
+    wxString flow_str   = _L("Flow: ");
+    wxString lines_str  = _L("Clean time: ");
+    wxString defect_str = _L("A defect was seen: ");
+    int text_max = GetTextMax(this, std::vector<wxString>{flow_str, lines_str, defect_str});
+
+    LabeledStaticBox* stb = new LabeledStaticBox(this, _L("Result"));
+    wxStaticBoxSizer* settings_sizer = new wxStaticBoxSizer(stb, wxVERTICAL);
+    settings_sizer->AddSpacer(FromDIP(5));
+
+    m_tiFlow = add_td_row(this, settings_sizer, flow_str, text_max, "0.5", _L(u8"mm³/s"), _L("The flow the test was printed at."));
+    m_tiCleanLines = add_td_row(this, settings_sizer, lines_str, text_max, "", _L("s"),
+        _L("Seconds of clean extrusion before the first defect: the last number the line wrote before it, "
+           "or the number of complete clean lines times the time per line. The full test time when there was no defect."));
+
+    auto cb_sizer = new wxBoxSizer(wxHORIZONTAL);
+    auto cb_title = new wxStaticText(this, wxID_ANY, defect_str, wxDefaultPosition, wxSize(text_max, -1), 0);
+    m_cbDefect = new ::CheckBox(this);
+    m_cbDefect->SetValue(true);
+    cb_sizer->Add(cb_title, 0, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(2));
+    cb_sizer->Add(m_cbDefect, 0, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(2));
+    settings_sizer->Add(cb_sizer, 0, wxLEFT | wxTOP | wxBOTTOM, FromDIP(3));
+
+    settings_sizer->AddSpacer(FromDIP(5));
+    v_sizer->Add(settings_sizer, 0, wxRIGHT | wxLEFT | wxEXPAND, FromDIP(10));
+    v_sizer->AddSpacer(FromDIP(5));
+
+    auto dlg_btns = new DialogButtons(this, {"OK"});
+    v_sizer->Add(dlg_btns, 0, wxEXPAND);
+    dlg_btns->GetOK()->Bind(wxEVT_BUTTON, &Thermal_Dwell_Result_Dlg::on_save, this);
+
+    wxGetApp().UpdateDlgDarkUI(this);
+
+    Layout();
+    Fit();
+    v_sizer->SetSizeHints(this);
+}
+
+void Thermal_Dwell_Result_Dlg::on_save(wxCommandEvent& event)
+{
+    const double flow      = td_number(m_tiFlow);
+    const double clean_seconds = td_number(m_tiCleanLines);
+    const bool   defect        = m_cbDefect->GetValue();
+
+    if (flow <= 0.0 || clean_seconds <= 0.0) {
+        MessageDialog msg_dlg(nullptr,
+            _L("Please input valid values:\nflow > 0\nclean time > 0\n\n"
+               "If the defect came before the first time mark, repeat the test with a shorter mark interval."),
+            wxEmptyString, wxICON_WARNING | wxOK);
+        msg_dlg.ShowModal();
+        return;
+    }
+
+    const double safe_seconds  = ThermalDwell::calibration_safe_seconds(clean_seconds, defect);
+
+    const std::string new_table = wxGetApp().plater()->calib_thermal_dwell_record(flow, safe_seconds);
+
+    wxString msg = wxString::Format(_L("Recorded %g s as the safe time at %g mm3/s.\nCalibration table: %s"),
+                                    safe_seconds, flow, from_u8(new_table));
+    msg += "\n\n";
+    msg += defect
+        ? _L("Repeat the test at other slow flows to complete the table.")
+        : wxString::Format(_L("No defect in %g s: this is a lower bound. If that is long enough for your prints, this flow can be "
+                              "treated as sustainable, and the slow-flow threshold may be set just below it."), clean_seconds);
+    msg += "\n";
+    msg += _L("Save the process preset to keep the table.");
+    MessageDialog msg_dlg(nullptr, msg, _L("Thermal dwell guard result"), wxICON_INFORMATION | wxOK);
+    msg_dlg.ShowModal();
+    EndModal(wxID_OK);
+}
+
+void Thermal_Dwell_Result_Dlg::on_dpi_changed(const wxRect& suggested_rect)
+{
+    this->Refresh();
+    Fit();
+}
+
 
 }} // namespace Slic3r::GUI
