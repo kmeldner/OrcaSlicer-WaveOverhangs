@@ -18,6 +18,7 @@
 #include "slic3r/Utils/BBLCloudServiceAgent.hpp"
 #include "slic3r/Utils/CloudDeleteQueue.hpp"
 #include "slic3r/Utils/NetworkAgent.hpp"
+#include "ConfigImport.hpp"
 #include "GUI_Init.hpp"
 #include "GUI_ObjectList.hpp"
 #include "slic3r/GUI/UserManager.hpp"
@@ -2793,8 +2794,22 @@ void GUI_App::init_app_config()
             //BBS create folder if not exists
             boost::filesystem::path data_dir_path(data_dir);
             set_data_dir(data_dir);
-            if (!boost::filesystem::exists(data_dir_path)){
+            bool first_launch = !boost::filesystem::exists(data_dir_path);
+            if (first_launch){
                 boost::filesystem::create_directory(data_dir_path);
+            }
+            // First-launch import: if our data dir didn't exist yet, probe for
+            // other slicers' configs (stock OrcaSlicer, Bambu, Prusa) and offer
+            // to copy them in. Users already on Orca don't have to re-create
+            // their printer profiles in our fork. Silently skipped if nothing
+            // is found or the user declines. See ConfigImport.{hpp,cpp}.
+            if (first_launch) {
+                try {
+                    auto candidates = detect_import_candidates();
+                    if (!candidates.empty()) run_import_dialog(candidates);
+                } catch (const std::exception &e) {
+                    BOOST_LOG_TRIVIAL(warning) << "config-import: " << e.what();
+                }
             }
         }
 #endif
@@ -6756,7 +6771,9 @@ void GUI_App::check_new_version_sf(bool show_tips, int by_user)
         detect_updater_os_info()
     };
 
-    const std::string query_string = build_updater_query(query);
+    // The default URL is the fork's GitHub releases API: no need to send the updater telemetry query there.
+    const bool is_github_api = version_check_url.find("api.github.com") != std::string::npos;
+    const std::string query_string = is_github_api ? std::string() : build_updater_query(query);
     if (!query_string.empty()) {
         const bool has_query = version_check_url.find('?') != std::string::npos;
         if (!has_query)
@@ -6793,7 +6810,14 @@ void GUI_App::check_new_version_sf(bool show_tips, int by_user)
             boost::property_tree::read_json(json_stream, root);
 
             std::regex matcher("[0-9]+\\.[0-9]+(\\.[0-9]+)*(-[A-Za-z0-9]+)?(\\+[A-Za-z0-9]+)?");
-            Semver    current_version = get_version(SoftFever_VERSION, matcher);
+            // Compare against the fork's own version: the release list is the fork's, not upstream's.
+            Semver    current_version = get_version(WAVE_OVERHANGS_VERSION, matcher);
+            if (!current_version.valid()) {
+                // Development build without a release version: nothing to compare against.
+                if (by_user != 0)
+                    this->no_new_version();
+                return;
+            }
             Semver    best_pre(0, 0, 0);
             Semver    best_release(0, 0, 0);
             bool      best_pre_valid = false;
@@ -7154,7 +7178,8 @@ std::string GUI_App::format_display_version()
 {
     if (!version_display.empty()) return version_display;
 
-    version_display = SoftFever_VERSION;
+    version_display = "WaveOverhangs v" + std::string(WAVE_OVERHANGS_VERSION)
+                    + " (OrcaSlicer " + std::string(SoftFever_VERSION) + ")";
     return version_display;
 }
 
@@ -8856,7 +8881,7 @@ bool GUI_App::load_language(wxString language, bool initial)
                     // There seems to be a support for that on Windows and OSX, while on Linuxes the code just returns wxLocale::GetSystemLanguage().
                     // The last parameter gets added to the list of detected dictionaries. This is a workaround
                     // for not having the English dictionary. Let's hope wxWidgets of various versions process this call the same way.
-                    wxString best_language = wxTranslations::Get()->GetBestTranslation(SLIC3R_APP_KEY, wxLANGUAGE_ENGLISH);
+                    wxString best_language = wxTranslations::Get()->GetBestTranslation(SLIC3R_GETTEXT_DOMAIN, wxLANGUAGE_ENGLISH);
                     if (!best_language.IsEmpty()) {
                         m_language_info_best = wxLocale::FindLanguageInfo(best_language);
                         BOOST_LOG_TRIVIAL(info) << boost::format("Best translation language detected (may be different from user locales): %1%") %
@@ -9039,7 +9064,7 @@ bool GUI_App::load_language(wxString language, bool initial)
     // to load possibly different dictionary, for example, load Czech dictionary for Slovak language.
     wxTranslations::Get()->SetLanguage(language_dict);
     wxTranslations::Get()->AddStdCatalog();
-    m_wxLocale->AddCatalog(SLIC3R_APP_KEY);
+    m_wxLocale->AddCatalog(SLIC3R_GETTEXT_DOMAIN);
     m_active_language_code = requested_language_code;
     m_imgui->set_language(into_u8(requested_language_code));
 

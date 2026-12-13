@@ -95,6 +95,10 @@ set(SLIC3R_GUI_SOURCES
     GUI/CameraUtils.hpp
     GUI/CloneDialog.cpp
     GUI/CloneDialog.hpp
+    GUI/ConfigImport.cpp
+    GUI/ConfigImport.hpp
+    GUI/ConfigImportPrusa.cpp
+    GUI/ConfigImportPrusa.hpp
     GUI/ConfigManipulation.cpp
     GUI/ConfigManipulation.hpp
     GUI/ConfigValueFormatter.cpp

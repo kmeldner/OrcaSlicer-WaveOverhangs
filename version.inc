@@ -5,6 +5,10 @@ set(SLIC3R_APP_NAME "OrcaSlicer")
 # The Dwell Guard build uses its own settings-dir key, so it runs side-by-side with a stock
 # OrcaSlicer install (and with the Wave Overhangs build) without sharing a data dir or instance lock.
 set(SLIC3R_APP_KEY "OrcaSlicerDwellGuard")
+# gettext catalog domain: the .po/.mo files are named OrcaSlicer whatever the app key is.
+set(SLIC3R_GETTEXT_DOMAIN "OrcaSlicer")
+# Wave Overhangs fork version merged into this build ("dev" = no release version, no update check).
+set(WAVE_OVERHANGS_VERSION "dev")
 
 if(NOT DEFINED BBL_INTERNAL_TESTING)
 set(BBL_INTERNAL_TESTING "0")

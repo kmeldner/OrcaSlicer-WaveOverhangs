@@ -118,6 +118,19 @@ public:
     std::vector<std::pair<FuzzySkinConfig, ExPolygons>> regions_by_fuzzify;
     // Area resting on the layer below, where fuzzy skin is allowed. Unset means no restriction.
     std::optional<ExPolygons>                       fuzzy_supported_area;
+
+    // Orca: 2D footprint of wave-overhang extrusions emitted by this generator
+    // (union of the areas filled by the WaveOverhangs algorithm). Picked up by
+    // LayerRegion::make_perimeters and written to Layer::wave_overhang_floor_polygons
+    // so detect_surfaces_type() can promote stInternal -> stBottomBridge above.
+    Polygons                                        out_wave_overhang_floor_polygons;
+
+    // Orca: 2D footprint of wave-overhang extrusions (union of filled_area)
+    // written unconditionally whenever wave paths generated in this region.
+    // Picked up by LayerRegion::make_perimeters and stashed in
+    // Layer::wave_overhang_covered_polygons for the support pipeline to
+    // subtract when support_remaining_areas_after_wave_overhangs is on.
+    Polygons                                        out_wave_overhang_covered_polygons;
     
     PerimeterGenerator(
         // Input:
@@ -174,7 +187,7 @@ private:
     void split_bottom_surfaces(const ExPolygons &orig_polygons, ExPolygons &bottom_fills, ExPolygons &fill_clip) const;
     void split_exposed_surfaces(const ExPolygons &orig_polygons, const ExPolygons &exposed, ExPolygons &fills,
                                 ExPolygons *non_exposed_polygons, ExPolygons &fill_clip) const;
-    void apply_extra_perimeters(ExPolygons& infill_area);
+    void apply_extra_perimeters(ExPolygons& infill_area, const ExPolygon& island_region);
     void process_no_bridge(Surfaces& all_surfaces, coord_t perimeter_spacing, coord_t ext_perimeter_width);
 
 private:
@@ -187,6 +200,9 @@ private:
     //BBS
     double      m_ext_mm3_per_mm_smaller_width;
     Polygons    m_lower_slices_polygons;
+    // Number of entries in `loops` before the island being processed; lets apply_extra_perimeters
+    // detect an island that produced no walls instead of touching the previous island's collection.
+    size_t      m_island_loops_begin = 0;
 };
 
 // ORCA: a brim against the outer walls makes the first layer print them first, whatever the wall sequence, so the
