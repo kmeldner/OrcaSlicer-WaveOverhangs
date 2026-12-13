@@ -41,6 +41,7 @@
 #include "Geometry.hpp"
 #include "Geometry/ConvexHull.hpp"
 #include "GCode/PrintExtents.hpp"
+#include "GCode/ThermalDwellGuard.hpp"
 #include "GCode/Thumbnails.hpp"
 #include "GCode/WipeTower.hpp"
 #include "GCode/WipeTower2.hpp"
@@ -4260,6 +4261,16 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     std::string thumbnails_value = print.config().option<ConfigOptionString>("thumbnails")->value;
     // search string for the BTT_TFT label
     bool has_BTT_thumbnail = (thumbnails_value.find("BTT_TFT") != std::string::npos);
+
+    // Orca: thermal dwell guard config echo (STAGE1 §5). Deliberately outside the HEADER_BLOCK
+    // gate below — that block is skipped entirely for BTT_TFT thumbnails, and the guard's
+    // presence must not depend on a thumbnail setting. resolve_config() is the same call that
+    // decides whether GCodeProcessor builds a guard at all, so this line always describes what
+    // actually ran. Emitted only when the guard is on, so guard-off output is untouched.
+    if (const std::optional<ThermalDwell::Config> td_cfg = ThermalDwellGuard::resolve_config(print))
+        file.write(ThermalDwellGuard::format_config_comment(
+            *td_cfg, ThermalDwellGuard::resolve_schedule(print),
+            ThermalDwellGuard::resolve_flush_params(print)));
 
     if(!has_BTT_thumbnail){
         file.write_format("; HEADER_BLOCK_START\n");

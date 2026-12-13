@@ -280,6 +280,21 @@ static t_config_enum_values s_keys_map_CenterOfSurfacePattern{
     {"each_assembly", int(CenterOfSurfacePattern::Each_Assembly)}};
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(CenterOfSurfacePattern)
 
+// Thermal dwell guard (see docs/thermal_dwell_guard/SPEC.md §6).
+static t_config_enum_values s_keys_map_ThermalDwellReset {
+    { "on_travel",       int(ThermalDwellReset::OnTravel) },
+    { "on_fast_segment", int(ThermalDwellReset::OnFastSegment) },
+    { "on_volume",       int(ThermalDwellReset::OnVolume) }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(ThermalDwellReset)
+
+static t_config_enum_values s_keys_map_ThermalDwellSchedule {
+    { "forced_only",         int(ThermalDwellSchedule::ForcedOnly) },
+    { "prefer_layer_change", int(ThermalDwellSchedule::PreferLayerChange) },
+    { "prefer_any_travel",   int(ThermalDwellSchedule::PreferAnyTravel) }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(ThermalDwellSchedule)
+
 static t_config_enum_values s_keys_map_FuzzySkinType {
     { "none",           int(FuzzySkinType::None) },
     { "external",       int(FuzzySkinType::External) },
@@ -4636,6 +4651,168 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Disabled"));
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionEnum<FuzzySkinType>(FuzzySkinType::Disabled_fuzzy));
+
+    // Thermal dwell guard (see docs/thermal_dwell_guard/SPEC.md §6). Standalone module: it
+    // watches every move's flow rate and is not tied to wave overhangs (they are just one
+    // trigger). All options are inert while thermal_dwell_guard_enable is false.
+    def = this->add("thermal_dwell_guard_enable", coBool);
+    def->label = L("Enable thermal dwell guard");
+    def->category = L("Strength");
+    def->tooltip = L("Insert periodic filament flushes during very-slow extrusion (from any cause "
+                     "— slow walls, infill, bridges, overhangs, or wave overhangs) to prevent "
+                     "heat-creep jams. Off = stock behaviour.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    // TODO: candidate for per-filament coFloats
+    def = this->add("thermal_dwell_flow_threshold", coFloat);
+    def->label = L("Slow-flow threshold");
+    def->category = L("Strength");
+    def->tooltip = L("At or below this volumetric flow, extrusion is counted as slow and "
+                     "slow-flow seconds accumulate.");
+    def->sidetext = L("mm³/s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(2.0));
+
+    // TODO: candidate for per-filament coFloats
+    def = this->add("thermal_dwell_max_time", coFloat);
+    def->label = L("Max slow-flow time");
+    def->category = L("Strength");
+    def->tooltip = L("Safe accumulated slow-flow time before a flush is forced. "
+                     "Calibration placeholder — a (flow → safe-seconds) table replaces it later.");
+    def->sidetext = L("s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(120));
+
+    // TODO: candidate for per-filament coFloats
+    def = this->add("thermal_dwell_fast_flow_threshold", coFloat);
+    def->label = L("Fast-flow threshold");
+    def->category = L("Strength");
+    def->tooltip = L("At or above this volumetric flow, extrusion counts as fast and drives the "
+                     "accumulator reset. Must be ≥ the slow-flow threshold.");
+    def->sidetext = L("mm³/s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(5.0));
+
+    def = this->add("thermal_dwell_reset_mode", coEnum);
+    def->label = L("Accumulator reset");
+    def->category = L("Strength");
+    def->tooltip = L("How the slow-flow accumulator resets: on any travel move, after a fast-flow "
+                     "segment, or once fast-extruded volume reaches the melt-zone volume.");
+    def->enum_keys_map = &ConfigOptionEnum<ThermalDwellReset>::get_enum_values();
+    def->enum_values.push_back("on_travel");
+    def->enum_values.push_back("on_fast_segment");
+    def->enum_values.push_back("on_volume");
+    def->enum_labels.push_back(L("On travel"));
+    def->enum_labels.push_back(L("On fast segment"));
+    def->enum_labels.push_back(L("On volume"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<ThermalDwellReset>(ThermalDwellReset::OnFastSegment));
+
+    // TODO: candidate for per-filament coFloats
+    def = this->add("thermal_dwell_calibration_table", coString);
+    def->label = L("Calibration table");
+    def->category = L("Strength");
+    def->tooltip = L("Safe dwell time as a function of volumetric flow, from the thermal dwell "
+                     "calibration print: 'flow:seconds' pairs separated by ';', for example "
+                     "'0.5:45;1:70;2:120'. Between entries the safe time is interpolated; beyond "
+                     "the ends it is clamped. The guard then accumulates the fraction of the safe "
+                     "time used at each flow and flushes when the fractions add up to 1. Leave "
+                     "empty to use the constant safe accumulated time instead.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionString(""));
+
+    def = this->add("thermal_dwell_melt_zone_volume", coFloat);
+    def->label = L("Melt-zone volume");
+    def->category = L("Strength");
+    def->tooltip = L("Effective molten volume in the hotend. Used by the on-volume reset and by "
+                     "later calibration.");
+    def->sidetext = L("mm³");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(15));
+
+    def = this->add("thermal_dwell_flush_z_lift", coFloat);
+    def->label = L("Flush Z-lift");
+    def->category = L("Strength");
+    def->tooltip = L("Z-hop applied before/along the travel to the flush position and during the "
+                     "purge, so the nozzle clears the part.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.0));
+
+    // Machine flush/wipe position. Default = the Bambu X1C poop-chute XY, extracted from the
+    // bundled profile "resources/profiles/BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle.json"
+    // (change_filament_gcode: G1 X70 ... / G1 Y245 -> Y265). Sits beyond the bed's Y edge at
+    // gantry level; the bed drops away below it, so it is reachable at any print height. Other
+    // printers derive their own later (Stage 2 targets the X1C). Keep in sync with
+    // THERMAL_DWELL_FALLBACK_FLUSH_POS in src/libslic3r/GCode/ThermalDwellGuard.hpp.
+    def = this->add("thermal_dwell_flush_position", coPoint);
+    def->label = L("Flush position");
+    def->category = L("Strength");
+    def->tooltip = L("Machine flush/wipe position the head travels to for a flush. Default is the "
+                     "Bambu X1C chute. Point it inside the printed bounding box at your own risk.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPoint(Vec2d(70., 265.)));
+
+    def = this->add("thermal_dwell_purge_volume", coFloat);
+    def->label = L("Purge volume");
+    def->category = L("Strength");
+    def->tooltip = L("Filament ejected to clear over-soaked material. Roughly 1.5–2× the "
+                     "melt-zone volume.");
+    def->sidetext = L("mm³");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(25));
+
+    def = this->add("thermal_dwell_purge_flow", coFloat);
+    def->label = L("Purge flow");
+    def->category = L("Strength");
+    def->tooltip = L("Purge flow rate — deliberately fast, to force the hot-filament exchange.");
+    def->sidetext = L("mm³/s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(12));
+
+    def = this->add("thermal_dwell_wipe", coBool);
+    def->label = L("Wipe after purge");
+    def->category = L("Strength");
+    def->tooltip = L("Wipe the nozzle on the machine wiper at the flush position after purging, "
+                     "before returning. Uses the built-in Bambu X1C wiper pattern (motion only).");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
+
+    def = this->add("thermal_dwell_schedule_mode", coEnum);
+    def->label = L("Flush scheduling");
+    def->category = L("Strength");
+    def->tooltip = L("Where a flush is placed. Forced only: exactly on the move that reaches the "
+                     "limit, even mid-wall. Prefer layer change: pulled early onto the most recent "
+                     "layer change within the look-ahead window. Prefer any travel: pulled early "
+                     "onto the most recent layer change, or else the most recent travel move, "
+                     "within the window; falls back to forced when no break is close enough.");
+    def->enum_keys_map = &ConfigOptionEnum<ThermalDwellSchedule>::get_enum_values();
+    def->enum_values.push_back("forced_only");
+    def->enum_values.push_back("prefer_layer_change");
+    def->enum_values.push_back("prefer_any_travel");
+    def->enum_labels.push_back(L("Forced only"));
+    def->enum_labels.push_back(L("Prefer layer change"));
+    def->enum_labels.push_back(L("Prefer any travel"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<ThermalDwellSchedule>(ThermalDwellSchedule::PreferAnyTravel));
+
+    def = this->add("thermal_dwell_lookahead", coFloat);
+    def->label = L("Scheduling look-ahead");
+    def->category = L("Strength");
+    def->tooltip = L("Maximum time a flush may be pulled early to land on a layer change or an "
+                     "existing travel move. 0 disables scheduling (forced only).");
+    def->sidetext = L("s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(15));
 
     def = this->add("fuzzy_skin_thickness", coFloat);
     def->label = L("Fuzzy skin thickness");

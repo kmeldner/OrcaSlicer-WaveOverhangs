@@ -583,7 +583,7 @@ size_t GCodeProcessor::TimeMachine::plan_klipper(bool lazy)
     return flush_count;
 }
 
-void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, PrintEstimatedStatistics::ETimeMode mode, size_t keep_last_n_blocks, float additional_time, EMoveType target_move_type, bool is_final)
+void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, PrintEstimatedStatistics::ETimeMode mode, size_t keep_last_n_blocks, float additional_time, EMoveType target_move_type, bool is_final, ThermalDwellGuard* guard)
 {
     if (!enabled)
         return;
@@ -621,6 +621,9 @@ void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, P
         n_blocks_process = blocks.size() - keep_last_n_blocks;
     }
     size_t additional_buffer_idx = 0;
+    // Orca: thermal dwell guard - extra (firmware-synchronize) time attributed in this pass; it is
+    // fed to the guard as its own non-extruding dwell after the loop, never folded into a move.
+    double thermal_dwell_additional = 0.0;
     for (size_t i = 0; i < n_blocks_process; ++i) {
         const TimeBlock& block = blocks[i];
         double motion_time;
@@ -642,6 +645,7 @@ void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, P
             const EMoveType buf_move_type = additional_buffer[additional_buffer_idx].first;
             if (buf_move_type == EMoveType::Noop || buf_move_type == block.move_type) {
                 block_time += additional_buffer[additional_buffer_idx].second;
+                thermal_dwell_additional += additional_buffer[additional_buffer_idx].second;
                 ++additional_buffer_idx;
             }
         }
@@ -655,6 +659,27 @@ void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, P
             result.skippable_part_time[block.skippable_type] += motion_time;
         result.moves[block.move_id].time[static_cast<size_t>(mode)] = block_time;
         gcode_time.cache += block_time;
+
+        // Orca: thermal dwell guard (Stage 1, detection only). The only point where a block's
+        // final accel-aware duration and its parse-time stamps are both in scope. Three
+        // constraints here are load-bearing:
+        //  - This must stay ABOVE the `if (mode == Normal)` block below, whose type filter
+        //    `continue`s the loop for anything that is not Extrude/Travel/Wipe — i.e. exactly
+        //    the Retract/Unretract moves the accumulator needs for its non-extruding rows.
+        //  - Normal mode only; Stealth would feed every move a second time.
+        //  - motion_time, NOT block_time: block_time folds simulate_st_synchronize()'s
+        //    additional_time into block 0, which would corrupt the flow q = volume/duration
+        //    and mis-file a fast move as slow. That dwell is fed separately below.
+        if (guard != nullptr && mode == PrintEstimatedStatistics::ETimeMode::Normal)
+            guard->on_move(block.move_type == EMoveType::Extrude,
+                           block.move_type == EMoveType::Travel, float(motion_time),
+                           block.thermal_dwell_volume, block.thermal_dwell_excluded,
+                           block.g1_line_id, block.layer_id,
+                           block.thermal_dwell_x, block.thermal_dwell_y, block.thermal_dwell_z,
+                           block.thermal_dwell_e, block.thermal_dwell_e_relative,
+                           block.thermal_dwell_retracted, block.thermal_dwell_feedrate,
+                           block.thermal_dwell_tool);
+
         //BBS
         if (block.flags.prepare_stage)
             prepare_time += block_time;
@@ -780,11 +805,28 @@ void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, P
                 << "s from " << (additional_buffer.size() - additional_buffer_idx) << " items";
             time += double(leftover);
             gcode_time.cache += leftover;
+            thermal_dwell_additional += double(leftover);
         } else {
             m_additional_time_buffer.insert(m_additional_time_buffer.end(),
                                             additional_buffer.begin() + additional_buffer_idx,
                                             additional_buffer.end());
         }
+    }
+
+    // Orca: thermal dwell guard - the extra time attributed above is a firmware-synchronize dwell
+    // (G4, M400, tool change...). It is folded into a block's reported time for total-time
+    // accounting, but it is non-extruding time during which the filament sits static in the hot
+    // zone. So feed it as its own synthetic non-extruding move rather than letting it distort a
+    // real move's flow, with the state of the last block flushed in this pass.
+    if (guard != nullptr && mode == PrintEstimatedStatistics::ETimeMode::Normal &&
+        thermal_dwell_additional > 0.0 && n_blocks_process > 0 && n_blocks_process <= blocks.size()) {
+        const TimeBlock& last = blocks[n_blocks_process - 1];
+        guard->on_move(false, false, float(thermal_dwell_additional), 0.0f, last.thermal_dwell_excluded,
+                       last.g1_line_id, last.layer_id,
+                       last.thermal_dwell_x, last.thermal_dwell_y, last.thermal_dwell_z,
+                       last.thermal_dwell_e, last.thermal_dwell_e_relative,
+                       last.thermal_dwell_retracted, last.thermal_dwell_feedrate,
+                       last.thermal_dwell_tool);
     }
 
     if (keep_last_n_blocks) {
@@ -1457,6 +1499,30 @@ void GCodeProcessor::run_post_process()
     for (const auto& machine : m_time_processor.machines)
         g1_times_cache_it.emplace_back(machine.g1_times_cache.begin());
 
+    // Orca: thermal dwell guard — cursor into the recorded flush anchors, advanced in lockstep
+    // with the same g1_lines_counter merge-join the M73 emitter uses.
+    std::vector<ThermalDwellGuard::FlushAnchor>::const_iterator td_anchor_it;
+    std::vector<ThermalDwellGuard::FlushAnchor>::const_iterator td_anchor_end;
+    if (m_thermal_dwell_guard != nullptr) {
+        td_anchor_it = m_thermal_dwell_guard->anchors().begin();
+        td_anchor_end = m_thermal_dwell_guard->anchors().end();
+    }
+
+    // Orca: thermal dwell guard — Stage 2. After the move that crossed the limit, splice in the
+    // full flush block: the kept ;THERMAL_DWELL_FLUSH_POINT line, then the ;..._FLUSH_START/END
+    // §5 sequence. Takes the id of the LAST block belonging to the line just appended and drains
+    // every anchor at or below it, so nothing is dropped: G2/G3 collapse several blocks onto a
+    // single line, and G10/G11 re-use the preceding line's id.
+    auto process_line_thermal_dwell = [this, &td_anchor_it, &td_anchor_end, &export_line](const size_t last_block_id_on_line) {
+        while (td_anchor_it != td_anchor_end && td_anchor_it->g1_line_id <= last_block_id_on_line) {
+            // ignore_from_move = true on every inserted line, or they steal the original->final
+            // line-mapping slots and synchronize_moves() mis-maps MoveVertex::gcode_id.
+            for (const std::string& line : m_thermal_dwell_guard->format_flush_lines(*td_anchor_it))
+                export_line.append_line(line, true);
+            ++td_anchor_it;
+        }
+    };
+
     // add lines M73 to exported gcode
     auto process_line_move = [
         // Lambdas, mostly for string formatting, all with an empty capture block.
@@ -1860,6 +1926,8 @@ void GCodeProcessor::run_post_process()
                             export_line.append_line(gcode_line);
                             // add lines M73 where needed
                             process_line_move(g1_lines_counter++);
+                            // Orca: post-increment value == this line's own block id
+                            process_line_thermal_dwell(g1_lines_counter);
                             gcode_line.clear();
                         }
                         else if (GCodeReader::GCodeLine::cmd_is(gcode_line, "G2") || GCodeReader::GCodeLine::cmd_is(gcode_line, "G3")) {
@@ -1867,10 +1935,16 @@ void GCodeProcessor::run_post_process()
                             // add lines M73 where needed
                             process_line_move(g1_lines_counter + internal_g1_lines_counter);
                             g1_lines_counter += (1 + internal_g1_lines_counter);
+                            // Orca: the arc's last sub-segment id
+                            process_line_thermal_dwell(g1_lines_counter);
                             gcode_line.clear();
                         }
                         else if (GCodeReader::GCodeLine::cmd_is(gcode_line, "G28")) {
                             ++g1_lines_counter;
+                            // Orca: G28 consumes an id, so drain here too and keep the inline
+                            // marker count equal to the SUMMARY count. (A homing move should
+                            // never carry an anchor; this just removes the assumption.)
+                            process_line_thermal_dwell(g1_lines_counter);
                         }
                         else if (m_result.backtrace_enabled && GCodeReader::GCodeLine::cmd_starts_with(gcode_line, "T")) {
                             // add lines M104 where needed
@@ -1920,6 +1994,22 @@ void GCodeProcessor::run_post_process()
             if (!m_filament_blocks.empty())
                 last_nozzle_id = m_filament_blocks.back().nozzle_id;
             m_extruder_blocks.back().initialize_step_3(m_machine_end_gcode_start_line_id, last_filament, m_machine_end_gcode_start_line_id, last_nozzle_id);
+        }
+    }
+
+    // Orca: thermal dwell guard summary (STAGE2 §7 — now with totals). Must precede flush():
+    // append_line() only pushes into ExportLines' write-behind cache, and flush() is what drains
+    // the remainder to the file. ignore_from_move = true for the same reason as the inline
+    // markers. format_summary() returns the whole multi-line block; split on newlines so each
+    // physical line is appended (and mapping-ignored) individually.
+    if (m_thermal_dwell_guard != nullptr) {
+        const std::string summary = m_thermal_dwell_guard->format_summary();
+        size_t pos = 0;
+        while (pos < summary.size()) {
+            const size_t nl = summary.find('\n', pos);
+            const size_t end = (nl == std::string::npos) ? summary.size() : nl + 1;
+            export_line.append_line(summary.substr(pos, end - pos), true);
+            pos = end;
         }
     }
 
@@ -3174,6 +3264,24 @@ bool GCodeProcessor::check_multi_extruder_gcode_valid(const int                 
     return valid;
 }
 
+void GCodeProcessor::set_print(Print* print)
+{
+    m_print = print;
+
+    // Orca: thermal dwell guard. Built only when some print region enables it; otherwise the
+    // pointer stays null and every guard branch is dead, which is what makes guard-off output
+    // byte-identical to stock by construction rather than by testing. resolve_config() is shared
+    // with GCode.cpp's ;THERMAL_DWELL_CONFIG echo, so the echo and the behaviour can never
+    // disagree; the flush params come from the same first guard-enabled region.
+    m_thermal_dwell_guard.reset();
+    if (print != nullptr) {
+        if (const std::optional<ThermalDwell::Config> cfg = ThermalDwellGuard::resolve_config(*print))
+            m_thermal_dwell_guard = std::make_unique<ThermalDwellGuard>(
+                *cfg, ThermalDwellGuard::resolve_schedule(*print),
+                ThermalDwellGuard::resolve_flush_params(*print));
+    }
+}
+
 void GCodeProcessor::apply_config(const PrintConfig& config)
 {
     m_parser.apply_config(config);
@@ -3892,6 +4000,9 @@ void GCodeProcessor::reset()
     m_in_config_block = false;
     m_g1_line_id = 0;
     m_layer_id = 0;
+    // Orca: thermal dwell guard — running retract state. The guard itself is (re)built in
+    // set_print(), which always runs after construction, so it is deliberately not touched here.
+    m_retracted = false;
     m_cp_color.reset();
     m_mass_locator = nullptr;
     m_seams_detector.reset();
@@ -4087,6 +4198,14 @@ void GCodeProcessor::finalize(bool post_process)
     // Orca: final pass -- also drains any filament-change delay still buffered because
     // calculate_time early-returns with fewer than two queued blocks (see calculate_time).
     calculate_time(m_result, 0, 0.0f, EMoveType::Noop, /*is_final=*/true);
+
+    // Orca: thermal dwell guard (Stage 1) — one INFO line per slice. Placed after the final
+    // calculate_time(), which drains the last blocks the incremental passes held back, so the
+    // anchor list is complete here.
+    if (m_thermal_dwell_guard != nullptr)
+        BOOST_LOG_TRIVIAL(info) << "Thermal dwell guard: " << m_thermal_dwell_guard->anchors().size()
+                                << " flush point(s), " << m_thermal_dwell_guard->total_slow_flow_seconds()
+                                << " s total slow-flow time.";
 
     // process the time blocks
     for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
@@ -5334,6 +5453,25 @@ void GCodeProcessor::process_G1(const GCodeReader::GCodeLine& line, const std::o
     process_G1(g1_axes, g1_feedrate);
 }
 
+void GCodeProcessor::stamp_thermal_dwell_state(TimeBlock& block) const
+{
+    // STAGE2 §4 state snapshot + §6 exclusion flag, from the live parser state at block build
+    // time (m_end_position is the end of this move — the state downstream original lines see).
+    //
+    // Exclusion zones: wipe-tower (m_wipe_tower), filament flush (m_flushing), and custom-gcode
+    // blocks (erCustom role — start/end gcode, per-layer custom gcode, pause blocks). An anchor
+    // may not land inside one; the accumulator defers it to the first safe line.
+    block.thermal_dwell_excluded   = m_wipe_tower || m_flushing || (m_extrusion_role == erCustom);
+    block.thermal_dwell_x          = float(m_end_position[X]);
+    block.thermal_dwell_y          = float(m_end_position[Y]);
+    block.thermal_dwell_e          = float(m_end_position[E]); // logical E (volumetric E is off)
+    block.thermal_dwell_e_relative = (m_global_positioning_type  == EPositioningType::Relative) ||
+                                     (m_e_local_positioning_type == EPositioningType::Relative);
+    block.thermal_dwell_retracted  = m_retracted;
+    block.thermal_dwell_feedrate   = m_feedrate * 60.0f;       // mm/s -> mm/min
+    block.thermal_dwell_tool       = m_extruder_id;
+}
+
 void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes, const std::optional<double>& feedrate,
     G1DiscretizationOrigin origin, const std::optional<unsigned int>& remaining_internal_g1_lines)
 {
@@ -5406,6 +5544,15 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
         return;
 
     EMoveType type = move_type(delta_pos);
+    // Orca: thermal dwell guard — track retract state off the same classification (the anchor
+    // must be able to restore the anchor's exact retract state).
+    if (type == EMoveType::Retract)        m_retracted = true;
+    else if (type == EMoveType::Unretract) m_retracted = false;
+    // Orca: thermal dwell guard — extruded volume for this move, stamped onto the time block
+    // below. Stays 0 for non-extrude moves; note m_mm3_per_mm and m_travel_dist are only
+    // assigned in the Extrude branch and so go stale on travels, which is why this is a fresh
+    // local rather than a later recomputation from those members.
+    float thermal_dwell_move_volume = 0.0f;
     const float delta_xyz = std::sqrt(sqr(delta_pos[X]) + sqr(delta_pos[Y]) + sqr(delta_pos[Z]));
     m_travel_dist = delta_xyz;
 
@@ -5444,6 +5591,8 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
     }
 
     const double volume_extruded_filament = static_cast<double>(area_filament_cross_section) * static_cast<double>(delta_pos[E]);
+    if (type == EMoveType::Extrude)
+        thermal_dwell_move_volume = float(volume_extruded_filament);
     double accounted_volume = 0.0;
     if (m_track_retracted_filament) {
         if (!m_flushing && delta_pos[E] != 0.0f) {
@@ -5587,6 +5736,11 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
         block.move_id = static_cast<unsigned int>(m_result.moves.size());
         block.remaining_internal_g1_lines = remaining_internal_g1_lines.has_value() ? *remaining_internal_g1_lines : 0;
         block.layer_id = std::max<unsigned int>(1, m_layer_id);
+        // Orca: thermal dwell guard — see the TimeBlock field comments for why these are
+        // stamped here instead of read back off m_result.moves when the block resolves.
+        block.thermal_dwell_volume = thermal_dwell_move_volume;
+        block.thermal_dwell_z = float(m_end_position[Z]);
+        stamp_thermal_dwell_state(block);
         block.flags.prepare_stage = m_processing_start_custom_gcode;
 
         //BBS: limite the cruise according to centripetal acceleration
@@ -5955,6 +6109,9 @@ void GCodeProcessor::process_VG1(const GCodeReader::GCodeLine& line)
         return;
 
     EMoveType type = move_type(delta_pos);
+    // Orca: thermal dwell guard — track retract state off the same classification.
+    if (type == EMoveType::Retract)        m_retracted = true;
+    else if (type == EMoveType::Unretract) m_retracted = false;
     // BBS: now we only support virtual flush
     if (EMoveType::Unretract == type && m_virtual_flushing) {
         int extruder_id = get_extruder_id();
@@ -6023,6 +6180,13 @@ void GCodeProcessor::process_VG1(const GCodeReader::GCodeLine& line)
         block.distance = distance;
         block.g1_line_id = m_g1_line_id;
         block.layer_id = std::max<unsigned int>(1, m_layer_id);
+        // Orca: thermal dwell guard — stamped here as in process_G1. Note this path leaves
+        // block.move_id at 0; stamping the data onto the block rather than looking it up via
+        // m_result.moves[move_id] is what keeps the guard correct despite that.
+        block.thermal_dwell_volume = (type == EMoveType::Extrude)
+            ? float(area_filament_cross_section * delta_pos[E]) : 0.0f;
+        block.thermal_dwell_z = float(m_end_position[Z]);
+        stamp_thermal_dwell_state(block);
         block.flags.prepare_stage = m_processing_start_custom_gcode;
 
         //BBS: limite the cruise according to centripetal acceleration
@@ -8346,7 +8510,7 @@ void GCodeProcessor::calculate_time(GCodeProcessorResult& result, size_t keep_la
     for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
         TimeMachine& machine = m_time_processor.machines[i];
         machine.klipper = m_flavor == gcfKlipper;
-        machine.calculate_time(m_result, static_cast<PrintEstimatedStatistics::ETimeMode>(i), keep_last_n_blocks, additional_time, target_move_type, is_final);
+        machine.calculate_time(m_result, static_cast<PrintEstimatedStatistics::ETimeMode>(i), keep_last_n_blocks, additional_time, target_move_type, is_final, m_thermal_dwell_guard.get());
         if (static_cast<PrintEstimatedStatistics::ETimeMode>(i) == PrintEstimatedStatistics::ETimeMode::Normal)
             actual_speed_moves = std::move(machine.actual_speed_moves);
     }

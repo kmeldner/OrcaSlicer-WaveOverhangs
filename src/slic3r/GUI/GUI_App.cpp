@@ -2755,6 +2755,9 @@ void GUI_App::init_app_config()
 //	SetAppName(SLIC3R_APP_KEY "-alpha");
 //  SetAppName(SLIC3R_APP_KEY "-beta");
 //	SetAppDisplayName(SLIC3R_APP_NAME);
+    // Human-readable display name for the taskbar, window labels and default dialog captions.
+    // GetAppName() (data dir, instance lock) stays SLIC3R_APP_KEY. UI-only, not in G-code.
+    SetAppDisplayName(SLIC3R_APP_FULL_NAME);
 
 	// Set the Slic3r data directory at the Slic3r XS module.
 	// Unix: ~/ .Slic3r

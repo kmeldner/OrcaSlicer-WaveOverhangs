@@ -3586,6 +3586,33 @@ void TabPrint::build()
         optgroup->append_single_option_line("overhang_reverse_internal_only", "quality_settings_overhangs#reverse-internal-only");
         optgroup->append_single_option_line("overhang_reverse_threshold", "quality_settings_overhangs#reverse-threshold");
 
+    // Thermal dwell guard: a STANDALONE module (Stage 2) that pre-injects filament flushes
+    // during very-slow extrusion from ANY cause to prevent heat-creep jams. It no longer
+    // depends on wave overhangs, so it gets its own page as a peer of "Wave overhangs" rather
+    // than a nested group. Master toggle reveals the tunables (gated in ConfigManipulation).
+    page = add_options_page(L("Thermal dwell guard"), "custom-gcode_quality");
+        optgroup = page->new_optgroup(L("General"), L"param_overhang");
+        optgroup->append_single_option_line("thermal_dwell_guard_enable");
+
+        optgroup = page->new_optgroup(L("Trigger"), L"param_overhang");
+        optgroup->append_single_option_line("thermal_dwell_flow_threshold");
+        optgroup->append_single_option_line("thermal_dwell_max_time");
+        optgroup->append_single_option_line("thermal_dwell_fast_flow_threshold");
+        optgroup->append_single_option_line("thermal_dwell_reset_mode");
+        optgroup->append_single_option_line("thermal_dwell_melt_zone_volume");
+        optgroup->append_single_option_line("thermal_dwell_calibration_table");
+
+        optgroup = page->new_optgroup(L("Flush action"), L"param_overhang");
+        optgroup->append_single_option_line("thermal_dwell_flush_z_lift");
+        optgroup->append_single_option_line("thermal_dwell_flush_position");
+        optgroup->append_single_option_line("thermal_dwell_purge_volume");
+        optgroup->append_single_option_line("thermal_dwell_purge_flow");
+        optgroup->append_single_option_line("thermal_dwell_wipe");
+
+        optgroup = page->new_optgroup(L("Scheduling"), L"param_overhang");
+        optgroup->append_single_option_line("thermal_dwell_schedule_mode");
+        optgroup->append_single_option_line("thermal_dwell_lookahead");
+
     page = add_options_page(L("Strength"), "custom-gcode_strength"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("Walls"), L"param_wall");
         optgroup->append_single_option_line("wall_loops", "strength_settings_walls#wall-loops");

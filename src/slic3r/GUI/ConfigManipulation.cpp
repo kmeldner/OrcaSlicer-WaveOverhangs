@@ -1427,6 +1427,27 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
 
     std::string printer_type = wxGetApp().preset_bundle->printers.get_edited_preset().get_printer_type(wxGetApp().preset_bundle);
     toggle_line("enable_wrapping_detection", DevPrinterConfigUtil::support_wrapping_detection(printer_type), -1, _L("The selected printer does not support wrapping detection."));
+
+    // Thermal dwell guard: master toggle reveals the tunables, same master-toggle +
+    // reveal-sub-options shape as the wave-overhang sections above.
+    // (docs/thermal_dwell_guard/SPEC.md §6)
+    const bool td_enabled = config->opt_bool("thermal_dwell_guard_enable");
+    for (const std::string &k : {
+        std::string("thermal_dwell_flow_threshold"),
+        std::string("thermal_dwell_max_time"),
+        std::string("thermal_dwell_fast_flow_threshold"),
+        std::string("thermal_dwell_reset_mode"),
+        std::string("thermal_dwell_melt_zone_volume"),
+        std::string("thermal_dwell_calibration_table"),
+        std::string("thermal_dwell_flush_z_lift"),
+        std::string("thermal_dwell_flush_position"),
+        std::string("thermal_dwell_purge_volume"),
+        std::string("thermal_dwell_purge_flow"),
+        std::string("thermal_dwell_wipe"),
+        std::string("thermal_dwell_schedule_mode"),
+        std::string("thermal_dwell_lookahead"),
+    })
+        toggle_line(k, td_enabled);
 }
 
 void ConfigManipulation::update_print_sla_config(DynamicPrintConfig* config, const bool is_global_config/* = false*/)

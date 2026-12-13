@@ -8,7 +8,10 @@
 #include <initializer_list>
 #include <limits>
 #include <utility>
-#define SLIC3R_APP_FULL_NAME "Orca Slicer"
+// Human-facing application name of this fork ("Orca Slicer Dwell Guard"): About box, dialog
+// captions, taskbar and window titles. UI-only: the G-code header keeps SLIC3R_APP_NAME /
+// the stock version string ("OrcaSlicer"), which printers and firmware fixes key on.
+#define SLIC3R_APP_FULL_NAME "Orca Slicer Dwell Guard"
 #define GCODEVIEWER_APP_NAME "OrcaSlicer G-code Viewer"
 #define GCODEVIEWER_APP_KEY  "OrcaSlicerGcodeViewer"
 #define GCODEVIEWER_BUILD_ID std::string("OrcaSlicer G-code Viewer-") + std::string(SLIC3R_VERSION) + std::string("-RC")

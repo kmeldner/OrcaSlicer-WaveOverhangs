@@ -1612,6 +1612,15 @@ static std::vector<std::string> s_Preset_print_options{
     "zaa_dont_alternate_fill_direction",
     "zaa_min_z",
     "ironing_expansion",
+    // Thermal dwell guard (docs/thermal_dwell_guard/SPEC.md §7). Keys must be listed here or they
+    // are absent from the Print preset and the settings tab crashes when rendering them.
+    "thermal_dwell_guard_enable",
+    "thermal_dwell_flow_threshold", "thermal_dwell_max_time", "thermal_dwell_fast_flow_threshold",
+    "thermal_dwell_reset_mode", "thermal_dwell_melt_zone_volume", "thermal_dwell_calibration_table",
+    "thermal_dwell_flush_z_lift", "thermal_dwell_flush_position",
+    "thermal_dwell_purge_volume", "thermal_dwell_purge_flow",
+    "thermal_dwell_wipe",
+    "thermal_dwell_schedule_mode", "thermal_dwell_lookahead",
 };
 
 static std::vector<std::string> s_Preset_filament_options {/*"filament_colour", */ "default_filament_colour", "required_nozzle_HRC", "filament_diameter", "pellet_flow_coefficient", "volumetric_speed_coefficients", "filament_type",

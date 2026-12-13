@@ -119,6 +119,19 @@ enum PrintHostType {
     htPrusaLink, htPrusaConnect, htOctoPrint, htDuet, htUltiMaker, htFlashAir, htAstroBox, htRepetier, htMKS, htESP3D, htCrealityPrint, htObico, htFlashforge, htSimplyPrint, htElegooLink, ht3DPrinterOS, htMoonraker
 };
 
+// Thermal dwell guard (see docs/thermal_dwell_guard/SPEC.md §6). Standalone as of Stage 2:
+// it monitors the whole print by flow rate alone and no longer has a scope enum.
+enum class ThermalDwellReset : int {
+    OnTravel,           // reset on any travel move
+    OnFastSegment,      // reset after a fast-flow segment (v1 default)
+    OnVolume            // reset once fast-extruded volume >= melt_zone_volume (most physical)
+};
+enum class ThermalDwellSchedule : int {
+    ForcedOnly,         // flush exactly at the limit
+    PreferLayerChange,  // snap to next layer change within lookahead
+    PreferAnyTravel     // snap to next layer change OR mid-layer travel (v1 default)
+};
+
 enum AuthorizationType {
     atKeyPassword, atUserPassword
 };
@@ -873,6 +886,8 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SurfaceFillOrder)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(InfillStrategy)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AdaptiveInfillMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AdaptiveInfillGradient)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ThermalDwellReset)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ThermalDwellSchedule)
 
 #undef CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS
 
@@ -1608,6 +1623,22 @@ PRINT_CONFIG_CLASS_DEFINE(
     // Detect bridging perimeters
     ((ConfigOptionBool, detect_overhang_wall))
     ((ConfigOptionBool, unsupported_wall_last))
+    // Thermal dwell guard (see docs/thermal_dwell_guard/SPEC.md §6). Inert while
+    // thermal_dwell_guard_enable is false; runtime behaviour lands in later stages.
+    ((ConfigOptionBool,                        thermal_dwell_guard_enable))
+    ((ConfigOptionFloat,                       thermal_dwell_flow_threshold))
+    ((ConfigOptionFloat,                       thermal_dwell_max_time))
+    ((ConfigOptionFloat,                       thermal_dwell_fast_flow_threshold))
+    ((ConfigOptionEnum<ThermalDwellReset>,     thermal_dwell_reset_mode))
+    ((ConfigOptionFloat,                       thermal_dwell_melt_zone_volume))
+    ((ConfigOptionString,                      thermal_dwell_calibration_table))
+    ((ConfigOptionFloat,                       thermal_dwell_flush_z_lift))
+    ((ConfigOptionPoint,                       thermal_dwell_flush_position))
+    ((ConfigOptionFloat,                       thermal_dwell_purge_volume))
+    ((ConfigOptionFloat,                       thermal_dwell_purge_flow))
+    ((ConfigOptionBool,                        thermal_dwell_wipe))
+    ((ConfigOptionEnum<ThermalDwellSchedule>,  thermal_dwell_schedule_mode))
+    ((ConfigOptionFloat,                       thermal_dwell_lookahead))
     ((ConfigOptionInt, outer_wall_filament_id))
     ((ConfigOptionInt, inner_wall_filament_id))
     ((ConfigOptionFloatOrPercent, inner_wall_line_width))

@@ -12,6 +12,7 @@
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/CustomGCode.hpp"
+#include "libslic3r/GCode/ThermalDwellGuard.hpp"
 #include "libslic3r/MultiNozzleUtils.hpp"
 #include "libslic3r/GCode/ExclusionVolumePathCheck.hpp"
 #include "libslic3r/GCode/MachineFrameTransform.hpp"
@@ -765,6 +766,23 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
             float acceleration{ 0.0f }; // mm/s^2
             float max_entry_speed{ 0.0f }; // mm/s
             float safe_feedrate{ 0.0f }; // mm/s
+            // Orca: thermal dwell guard. Stamped when the block is created, because by the time
+            // TimeMachine::calculate_time() resolves this block's trapezoid the live parser
+            // state has moved on by up to Planner::refresh_threshold blocks. Reading them off
+            // m_result.moves[move_id] instead is not an option: move_id is remapped by
+            // actual-speed-move insertion and process_VG1 never sets it.
+            float thermal_dwell_volume{ 0.0f };   // mm^3 filament; 0 unless move_type == Extrude
+            float thermal_dwell_z{ 0.0f };        // mm, nozzle Z at the end of the move
+            // Stage 2 snapshot of the machine state the flush must restore (STAGE2 §4), plus the
+            // exclusion-zone flag that defers an anchor out of a toolchange/custom-gcode block.
+            bool  thermal_dwell_excluded{ false };
+            float thermal_dwell_x{ 0.0f };        // mm, nozzle X at end of move
+            float thermal_dwell_y{ 0.0f };        // mm, nozzle Y at end of move
+            float thermal_dwell_e{ 0.0f };        // logical E at end of move (filament mm)
+            bool  thermal_dwell_e_relative{ true };// M83 relative E (else M82 absolute)
+            bool  thermal_dwell_retracted{ false };// filament retracted after this move
+            float thermal_dwell_feedrate{ 0.0f };  // modal feedrate F [mm/min]
+            unsigned int thermal_dwell_tool{ 0 };  // active tool
             float junction_deviation{ 0.0f };
             float max_mcr_entry_speed_sqr{ 0.0f };
             float mcr_delta_v2{ 0.0f };
@@ -895,7 +913,10 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
 
             // additional_time is attributed to the first block matching target_move_type
             // (EMoveType::Noop matches any block, i.e. the first processed block).
-            void calculate_time(GCodeProcessorResult& result, PrintEstimatedStatistics::ETimeMode mode, size_t keep_last_n_blocks = 0, float additional_time = 0.0f, EMoveType target_move_type = EMoveType::Noop, bool is_final = false);
+            // Orca: `guard` is the thermal dwell guard, or nullptr when it is disabled. This is
+            // the only point where a block's final accel-aware duration and its parse-time
+            // stamps are both in scope, so it is where the guard is fed.
+            void calculate_time(GCodeProcessorResult& result, PrintEstimatedStatistics::ETimeMode mode, size_t keep_last_n_blocks = 0, float additional_time = 0.0f, EMoveType target_move_type = EMoveType::Noop, bool is_final = false, ThermalDwellGuard* guard = nullptr);
         };
 
         struct UsedFilaments  // filaments per ColorChange
@@ -1407,6 +1428,13 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         bool m_in_config_block;
         unsigned int m_g1_line_id;
         unsigned int m_layer_id;
+        // Orca: thermal dwell guard (Stage 2). Running retract state, toggled by the existing
+        // Retract/Unretract move classification, so an anchor can restore the anchor's exact
+        // retract state. GCodeProcessor otherwise tracks no such flag.
+        bool m_retracted{ false };
+        // Null unless a print region enables the guard, which is the single master gate that
+        // keeps guard-off output byte-identical to stock.
+        std::unique_ptr<ThermalDwellGuard> m_thermal_dwell_guard;
         CpColor m_cp_color;
         SeamsDetector m_seams_detector;
         // Orca: an outer wall tagged in the G-code starts on the next printing move
@@ -1482,7 +1510,10 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
                                               const std::vector<std::set<int>>& unprintable_filament_types );
         void apply_config(const PrintConfig& config);
         void configure_exclusion_volume_path_check(const PrintConfig &config);
-        void set_print(Print* print) { m_print = print; }
+        // Orca: also builds the thermal dwell guard when a print region enables it, which is
+        // why this is no longer a trivial setter. Called before the first G-code byte is
+        // written, so the guard sees the whole stream.
+        void set_print(Print* print);
         // Locates extrusions in the objects and bodies it numbers, those objects listed beforehand.
         void set_mass_locator(MassLocator locator, std::vector<GCodeProcessorResult::ObjectMass> objects)
         {
@@ -1574,6 +1605,11 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         void process_G2_G3(const GCodeReader::GCodeLine& line, bool clockwise);
 
         void process_VG1(const GCodeReader::GCodeLine& line);
+
+        // Orca: thermal dwell guard (Stage 2). Stamp the anchor state snapshot + exclusion flag
+        // onto a freshly built TimeBlock from the current parser state. Shared by process_G1 and
+        // process_VG1 so the two paths agree byte-for-byte.
+        void stamp_thermal_dwell_state(TimeBlock& block) const;
 
 
         // BBS: handle delay command

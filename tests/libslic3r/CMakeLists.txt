@@ -87,6 +87,7 @@ add_executable(${_TEST_NAME}_tests
     test_model.cpp
     test_utils.cpp
     test_miniz_extension.cpp
+    test_thermal_dwell.cpp
     test_timeutils.cpp
     test_semver.cpp
     test_voronoi.cpp

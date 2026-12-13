@@ -306,6 +306,12 @@ set(lisbslic3r_sources
     GCode/SpiralVase.hpp
     GCode/WipePathHelpers.cpp
     GCode/WipePathHelpers.hpp
+    GCode/ThermalDwellAccumulator.cpp
+    GCode/ThermalDwellAccumulator.hpp
+    GCode/ThermalDwellGuard.cpp
+    GCode/ThermalDwellGuard.hpp
+    GCode/ThermalDwellScheduler.cpp
+    GCode/ThermalDwellScheduler.hpp
     GCode/ThumbnailData.cpp
     GCode/ThumbnailData.hpp
     GCode/Thumbnails.cpp
